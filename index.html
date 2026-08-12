@@ -817,6 +817,48 @@ function doFile(f){
   r.readAsText(f,'UTF-8');
 }
 // ── Catálogo de produtos + correspondência por similaridade ───────────
+// ── Dicionário de abreviações comuns (SEFAZ) + sugestão de nome legível ──
+var ABREV_MAP = {
+  'MACARR':'Macarrão','MACAR':'Macarrão','ESP':'Espaguete','INST':'Instantâneo',
+  'DETERG':'Detergente','DETER':'Detergente','AMAC':'Amaciante','DESINF':'Desinfetante',
+  'SAB':'Sabão','SABON':'Sabonete','SHAMP':'Shampoo','COND':'Condicionador',
+  'DESOD':'Desodorante','PAP':'Papel','HIG':'Higiênico','ACHOC':'Achocolatado',
+  'CHOC':'Chocolate','BISC':'Biscoito','BISCO':'Biscoito','REFRIG':'Refrigerante',
+  'REQ':'Requeijão','CREMO':'Cremoso','FEIJ':'Feijão','ARR':'Arroz','IOG':'Iogurte',
+  'MARG':'Margarina','MANT':'Manteiga','QJ':'Queijo','QUEIJ':'Queijo','PRES':'Presunto',
+  'MORT':'Mortadela','LING':'Linguiça','SALSI':'Salsicha','TEMP':'Tempero',
+  'FARINH':'Farinha','FAR':'Farinha','AÇUC':'Açúcar','ACUC':'Açúcar','CAFE':'Café',
+  'BEB':'Bebida','SUC':'Suco','AGUA':'Água','CERV':'Cerveja','LEIT':'Leite',
+  'IOGUR':'Iogurte','PAO':'Pão','PÃO':'Pão','TOALH':'Toalha','GUARD':'Guardanapo',
+  'ALG':'Algodão','FRALD':'Fralda','SUPLEM':'Suplemento','VIT':'Vitamina',
+  'MED':'Medicamento','ANALG':'Analgésico','POM':'Pomada','CX':'','PCT':'','UN':'','UND':'','UNID':''
+};
+function sugerirNomeLimpo(raw){
+  var toks=String(raw||'').trim().split(/\s+/);
+  var pesoParts=[], rest=[];
+  var UNIT_RE=/^(\d+[.,]?\d*)(KG|G|ML|L|UN|UND|UNID|CX|PCT)$/i;
+  var UNIT_ONLY_RE=/^(KG|G|ML|L|UN|UND|UNID|CX|PCT)$/i;
+  var NUM_RE=/^\d+[.,]?\d*$/;
+  for(var i=0;i<toks.length;i++){
+    var t=toks[i];
+    var m=t.match(UNIT_RE);
+    if(m){ pesoParts.push(m[1].replace(',','.')+m[2].toLowerCase()); continue; }
+    if(NUM_RE.test(t) && i+1<toks.length && UNIT_ONLY_RE.test(toks[i+1])){
+      pesoParts.push(t.replace(',','.')+toks[i+1].toLowerCase()); i++; continue;
+    }
+    rest.push(t);
+  }
+  var expandido=rest.map(function(w){
+    var up=w.toUpperCase().replace(/[^A-ZÀ-Ú]/g,'');
+    var full=ABREV_MAP[up];
+    var base=(full!==undefined)?full:w;
+    if(!base) return '';
+    return base.charAt(0).toUpperCase()+base.slice(1).toLowerCase();
+  }).filter(Boolean);
+  var nome=expandido.join(' ');
+  if(pesoParts.length) nome+=(nome?' ':'')+pesoParts.join(' ');
+  return nome.trim() || String(raw||'').trim();
+}
 function normProdName(s){
   return String(s||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
 }
@@ -862,16 +904,17 @@ function progressoConfirmacao(itens){
 function itensArrayFor(ctx){ return ctx==='nf' ? _notaAtual.itens : _bkpRevisao.itens; }
 function produtoCellHtml(it,i,ctx){
   var orig=it.descricaoOriginal||it.descricao;
-  var atual=it.descricao;
   var confirmado=!!it.confirmado;
-  var html='<div style="min-width:180px">';
-  html+='<div style="font-weight:600;font-size:12px">'+esc(atual)+'</div>';
-  if(orig && orig!==atual){ html+='<div style="font-size:10px;color:var(--text-2)">Nota: "'+esc(orig)+'"</div>'; }
+  var html='<div style="min-width:200px">';
   if(confirmado){
+    html+='<div style="font-weight:600;font-size:12px">'+esc(it.descricao)+'</div>';
+    if(orig && orig!==it.descricao){ html+='<div style="font-size:10px;color:var(--text-2)">Nota: "'+esc(orig)+'"</div>'; }
     html+='<span class="tag tgn" style="margin-top:3px;display:inline-block">✓ Confirmado</span> ';
     html+='<a class="kpi-what" style="margin-left:4px" onclick="trocarProduto(\''+ctx+'\','+i+')">Trocar</a>';
   } else {
-    html+='<span class="tag '+(it.descricaoSugerida?'tyw':'tbl')+'" style="margin-top:3px;display:inline-block">'+(it.descricaoSugerida?'Sugestão':'Novo produto')+'</span> ';
+    html+='<input type="text" value="'+esc(it.descricao)+'" style="width:100%;border:1.5px solid #1A73E8;border-radius:5px;padding:4px 7px;font:inherit;font-size:12px;font-weight:600;margin-bottom:3px;background:var(--bg-card);color:var(--text-1)" oninput="itensArrayFor(\''+ctx+'\')['+i+'].descricao=this.value">';
+    if(orig && orig!==it.descricao){ html+='<div style="font-size:10px;color:var(--text-2)">Nota: "'+esc(orig)+'"</div>'; }
+    html+='<span class="tag '+(it.descricaoSugerida?'tyw':'tbl')+'" style="margin-top:3px;display:inline-block">'+(it.descricaoSugerida?'Sugestão do catálogo':'Sugestão de nome')+'</span> ';
     html+='<button class="btn bs bsm" style="padding:2px 8px;font-size:10px;margin-left:4px" onclick="confirmarProduto(\''+ctx+'\','+i+')">✅ Confirmar</button> ';
     html+='<a class="kpi-what" style="margin-left:4px" onclick="trocarProduto(\''+ctx+'\','+i+')">Trocar</a>';
   }
@@ -961,7 +1004,7 @@ function parseNF(html){
     var desc=de.textContent.trim();
     var match=matchProduto(desc);
     var prodRef=match?produtoPorNome(match.nome):null;
-    itens.push({descricao:match?match.nome:desc,descricaoOriginal:desc,descricaoSugerida:match?match.nome:null,confirmado:false,
+    itens.push({descricao:match?match.nome:sugerirNomeLimpo(desc),descricaoOriginal:desc,descricaoSugerida:match?match.nome:null,confirmado:false,
       quantidade:qtd,unidade:ue?ue.textContent.trim():'un',
       valorUnitario:pR(vue?vue.textContent:'0'),valorTotal:pR(vte?vte.textContent:'0'),
       marca:(prodRef&&prodRef.marca)||gMarca(desc),categoria:(prodRef&&prodRef.categoria)||gCat(desc),local:''});
@@ -1740,7 +1783,7 @@ function impBkp(f){
         var copia=Object.assign({}, it);
         copia.descricaoOriginal=desc;
         copia.descricaoSugerida=match?match.nome:null;
-        copia.descricao=match?match.nome:desc;
+        copia.descricao=match?match.nome:sugerirNomeLimpo(desc);
         copia.confirmado=false;
         return copia;
       });
