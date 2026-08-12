@@ -315,29 +315,37 @@ function onDbReady(){
 function whenDbReady(cb){ if(DB_READY) cb(); else DB_READY_CBS.push(cb); }
 
 async function initGoogleAuth(){
-  DB_TOKEN_CLIENT = google.accounts.oauth2.initTokenClient({
-    client_id: GDRIVE_CLIENT_ID,
-    scope: GDRIVE_SCOPE,
-    callback: async function(resp){
-      if(resp.error){ showLoginScreen(); return; }
-      DB_ACCESS_TOKEN = resp.access_token;
-      document.getElementById('login-screen').style.display='none';
-      setSyncStatus('syncing');
-      try{
-        await loadFromDrive();
-      }catch(e){
-        var cached=loadLocal();
-        if(cached) Object.keys(DB).forEach(function(k){ if(cached[k]!==undefined) DB[k]=cached[k]; });
-        recalcSeq();
+  try{
+    DB_TOKEN_CLIENT = google.accounts.oauth2.initTokenClient({
+      client_id: GDRIVE_CLIENT_ID,
+      scope: GDRIVE_SCOPE,
+      callback: async function(resp){
+        if(resp.error){ showLoginScreen(); return; }
+        DB_ACCESS_TOKEN = resp.access_token;
+        document.getElementById('login-screen').style.display='none';
+        setSyncStatus('syncing');
+        try{
+          await loadFromDrive();
+        }catch(e){
+          var cached=loadLocal();
+          if(cached) Object.keys(DB).forEach(function(k){ if(cached[k]!==undefined) DB[k]=cached[k]; });
+          recalcSeq();
+        }
+        setSyncStatus('ok');
+        onDbReady();
+        iniciar();
       }
-      setSyncStatus('ok');
-      onDbReady();
-      iniciar();
-    }
-  });
+    });
+  }catch(e){
+    var pageEl=document.getElementById('page');
+    if(pageEl) pageEl.innerHTML='<div class="alert ae" style="margin:20px">Erro ao iniciar o login do Google: '+esc(e.message||String(e))+'. Recarregue a página e tente novamente.</div>';
+    return;
+  }
   // Tenta login silencioso (sessão já concedida antes)
   try{ DB_TOKEN_CLIENT.requestAccessToken({prompt:''}); }
   catch(e){ showLoginScreen(); }
+  // Rede de segurança: se nada responder em 3s, mostra a tela de login manual
+  setTimeout(function(){ if(!DB_ACCESS_TOKEN) showLoginScreen(); }, 3000);
   // Enquanto aguarda auth, já carrega do cache local p/ não travar a UI
   var cached=loadLocal();
   if(cached){ Object.keys(DB).forEach(function(k){ if(cached[k]!==undefined) DB[k]=cached[k]; }); recalcSeq(); }
@@ -1900,8 +1908,16 @@ async function iniciar(){
 }
 document.addEventListener('DOMContentLoaded', function(){
   applyTheme(localStorage.getItem('nfscanner_theme')||'light');
-  if(typeof google!=='undefined' && google.accounts){ initGoogleAuth(); }
-  else { setTimeout(function(){ initGoogleAuth(); }, 400); }
+  (function tentarIniciarGoogle(tentativas){
+    if(typeof google!=='undefined' && google.accounts && google.accounts.oauth2){
+      initGoogleAuth();
+    } else if(tentativas>0){
+      setTimeout(function(){ tentarIniciarGoogle(tentativas-1); }, 300);
+    } else {
+      var pageEl=document.getElementById('page');
+      if(pageEl) pageEl.innerHTML='<div class="alert ae" style="margin:20px">Não foi possível carregar o login do Google. Verifique sua conexão com a internet ou desative temporariamente algum bloqueador de anúncios/extensão, depois recarregue a página (Ctrl+Shift+R).</div>';
+    }
+  })(40);
 });
 </script>
 </body>
