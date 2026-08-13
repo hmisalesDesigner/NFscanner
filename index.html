@@ -72,6 +72,8 @@ body{font-family:"Segoe UI",system-ui,sans-serif;display:flex;height:100vh;overf
 .meta-ring-lg-inner{width:98px;height:98px;border-radius:50%;background:var(--bg-card);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:calc(23px * var(--fs,1));color:var(--text-1)}
 .bell-btn{background:var(--bg-stripe);border:none;width:26px;height:26px;border-radius:50%;cursor:pointer;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
 .bell-btn:hover{background:var(--border-c)}
+.backup-toast{position:fixed;bottom:20px;right:20px;background:var(--bg-card);border:1px solid var(--border-c);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:16px 18px;max-width:300px;z-index:5000;animation:toastIn .25s ease}
+@keyframes toastIn{from{transform:translateY(16px);opacity:0}to{transform:translateY(0);opacity:1}}
 .fs-ctrl{position:absolute;bottom:8px;right:8px;width:26px;height:22px;border-radius:6px;background:var(--bg-stripe);color:var(--text-2);border:none;font-size:10px;font-weight:800;cursor:pointer;opacity:0;transition:opacity .15s;display:flex;align-items:center;justify-content:center;z-index:6}
 [data-fsid]:hover .fs-ctrl{opacity:1}
 .fs-ctrl:hover{background:var(--border-c)}
@@ -1762,21 +1764,25 @@ function pgBack(){
     '</div>'
   );
 }
+async function exportarBackupArquivo(){
+  var tabelas=['notas_fiscais','itens','estabelecimentos','estoque','devolucoes','marcas','lista_compras','produtos'];
+  var out={};
+  for(var i=0;i<tabelas.length;i++){
+    var {data} = await sb.from(tabelas[i]).select('*');
+    out[tabelas[i]]=data||[];
+  }
+  var blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='NFScanner_backup_'+new Date().toISOString().substring(0,10)+'.json';
+  a.click();
+}
 async function expBkp(){
   g('bkp-st').innerHTML='<div class="alert ai">⏳ Exportando...</div>';
   try{
-    var tabelas=['notas_fiscais','itens','estabelecimentos','estoque','devolucoes','marcas','lista_compras'];
-    var out={};
-    for(var i=0;i<tabelas.length;i++){
-      var {data} = await sb.from(tabelas[i]).select('*');
-      out[tabelas[i]]=data||[];
-    }
-    var blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});
-    var a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);
-    a.download='NFScanner_backup_'+new Date().toISOString().substring(0,10)+'.json';
-    a.click();
+    await exportarBackupArquivo();
     g('bkp-st').innerHTML='<div class="alert as">✅ Exportado!</div>';
+    resetLembreteBackup();
   }catch(e){ g('bkp-st').innerHTML='<div class="alert ae">'+esc(e.message)+'</div>'; }
 }
 function impBkp(f){
@@ -1891,6 +1897,34 @@ async function finalizarImportBkp(){
 // ══════════════════════════════════════════════════════════════════
 // INICIALIZAÇÃO
 // ══════════════════════════════════════════════════════════════════
+// ── Lembrete periódico de backup ────────────────────────────────────
+var LEMBRETE_BACKUP_MS = 30*60*1000;
+var _lembreteBackupTimer = null;
+function iniciarLembreteBackup(){
+  if(_lembreteBackupTimer) clearInterval(_lembreteBackupTimer);
+  _lembreteBackupTimer = setInterval(mostrarLembreteBackup, LEMBRETE_BACKUP_MS);
+}
+function resetLembreteBackup(){ iniciarLembreteBackup(); }
+function mostrarLembreteBackup(){
+  if(document.getElementById('backup-toast')) return;
+  var div=document.createElement('div');
+  div.id='backup-toast'; div.className='backup-toast';
+  div.innerHTML =
+    '<div style="display:flex;gap:10px;align-items:flex-start">'+
+    '<div style="font-size:20px">💾</div>'+
+    '<div style="flex:1">'+
+    '<div style="font-weight:700;font-size:13px;margin-bottom:4px;color:var(--text-1)">Hora do backup!</div>'+
+    '<div style="font-size:12px;color:var(--text-2);margin-bottom:10px">Já se passaram 30 minutos. Exporte uma cópia de segurança do seu histórico.</div>'+
+    '<div style="display:flex;gap:8px">'+
+    '<button class="btn bp bsm" onclick="exportarBackupArquivo();fecharLembreteBackup();resetLembreteBackup()">💾 Exportar agora</button>'+
+    '<button class="btn bg bsm" onclick="fecharLembreteBackup()">Depois</button>'+
+    '</div></div>'+
+    '<button onclick="fecharLembreteBackup()" style="background:none;border:none;cursor:pointer;color:var(--text-2);font-size:16px;line-height:1">✕</button>'+
+    '</div>';
+  document.body.appendChild(div);
+}
+function fecharLembreteBackup(){ var el=document.getElementById('backup-toast'); if(el) el.remove(); }
+
 async function iniciar(){
   if(!DB.marcas.length && MARCAS_SEED.length){
     // primeira vez neste Drive: semeia marcas padrão
@@ -1904,6 +1938,7 @@ async function iniciar(){
   var hoje=new Date();
   var urg=(DB.devolucoes||[]).filter(function(d){return d.status==='Pendente'&&d.data_limite&&Math.ceil((new Date(String(d.data_limite))-hoje)/86400000)<=5;}).length;
   if(urg>0){ var nb=g('nb-dev'); if(nb&&!nb.querySelector('.badge')) nb.innerHTML+='<span class="badge">'+urg+'</span>'; }
+  iniciarLembreteBackup();
   go('dashboard');
 }
 document.addEventListener('DOMContentLoaded', function(){
