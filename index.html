@@ -257,21 +257,47 @@ async function driveFetch(url, opts){
   return fetch(url, opts);
 }
 
+function refreshAccessTokenSilently(){
+  return new Promise(function(resolve){
+    try{
+      var original = DB_TOKEN_CLIENT.callback;
+      DB_TOKEN_CLIENT.callback = function(resp){
+        DB_TOKEN_CLIENT.callback = original;
+        if(resp && resp.access_token){ DB_ACCESS_TOKEN = resp.access_token; resolve(true); }
+        else resolve(false);
+      };
+      DB_TOKEN_CLIENT.requestAccessToken({prompt:''});
+    }catch(e){ resolve(false); }
+  });
+}
+async function driveFetchChecked(url, opts){
+  var r = await driveFetch(url, opts);
+  if(r.status===401){
+    var ok = await refreshAccessTokenSilently();
+    if(ok){ r = await driveFetch(url, opts); }
+  }
+  if(!r.ok){
+    var txt=''; try{ txt = await r.text(); }catch(e){}
+    throw new Error('Drive API erro '+r.status+': '+txt.substring(0,200));
+  }
+  return r;
+}
 async function findOrCreateDriveFile(){
   var q = encodeURIComponent("name='"+GDRIVE_FILENAME+"' and trashed=false");
-  var r = await driveFetch('https://www.googleapis.com/drive/v3/files?q='+q+'&spaces=drive&fields=files(id,name)');
+  var r = await driveFetchChecked('https://www.googleapis.com/drive/v3/files?q='+q+'&spaces=drive&fields=files(id,name,createdTime)&orderBy=createdTime');
   var j = await r.json();
   if(j.files && j.files.length){
+    if(j.files.length>1) console.warn('Atenção: existem '+j.files.length+' arquivos "'+GDRIVE_FILENAME+'" no Drive. Usando o mais antigo.');
     DB_FILE_ID = j.files[0].id;
     localStorage.setItem(LS_FILEID_KEY, DB_FILE_ID);
     return DB_FILE_ID;
   }
-  // Cria arquivo novo
+  // Cria arquivo novo (só chega aqui se realmente não existir nenhum)
   var metadata = {name:GDRIVE_FILENAME, mimeType:'application/json'};
   var boundary='nfscbound'; var delim="\r\n--"+boundary+"\r\n"; var close="\r\n--"+boundary+"--";
   var body = delim+'Content-Type: application/json\r\n\r\n'+JSON.stringify(metadata)+
     delim+'Content-Type: application/json\r\n\r\n'+JSON.stringify(DB)+close;
-  var r2 = await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{
+  var r2 = await driveFetchChecked('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{
     method:'POST', headers:{'Content-Type':'multipart/related; boundary='+boundary}, body:body
   });
   var j2 = await r2.json();
@@ -282,8 +308,7 @@ async function findOrCreateDriveFile(){
 
 async function loadFromDrive(){
   await findOrCreateDriveFile();
-  var r = await driveFetch('https://www.googleapis.com/drive/v3/files/'+DB_FILE_ID+'?alt=media');
-  if(!r.ok) throw new Error('drive read failed');
+  var r = await driveFetchChecked('https://www.googleapis.com/drive/v3/files/'+DB_FILE_ID+'?alt=media');
   var txt = await r.text();
   if(txt && txt.trim()){
     var parsed = JSON.parse(txt);
@@ -297,17 +322,38 @@ async function saveToDrive(){
   if(!DB_ACCESS_TOKEN) return;
   try{
     if(!DB_FILE_ID) await findOrCreateDriveFile();
-    await driveFetch('https://www.googleapis.com/upload/drive/v3/files/'+DB_FILE_ID+'?uploadType=media',{
+    await driveFetchChecked('https://www.googleapis.com/upload/drive/v3/files/'+DB_FILE_ID+'?uploadType=media',{
       method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(DB)
     });
     setSyncStatus('ok');
-  }catch(e){ setSyncStatus('err'); }
+  }catch(e){ console.error('Falha ao salvar no Drive:', e); setSyncStatus('err'); }
 }
 function setSyncStatus(s){
   var el=document.getElementById('sync-st'); if(!el)return;
   el.className='sync-dot sync-'+s;
   el.title = s==='ok'?'Sincronizado com o Google Drive':(s==='syncing'?'Sincronizando...':'Falha ao sincronizar');
+  if(s==='err') mostrarErroSync();
+  else fecharErroSync();
 }
+function mostrarErroSync(){
+  if(document.getElementById('sync-toast')) return;
+  var div=document.createElement('div');
+  div.id='sync-toast'; div.className='backup-toast';
+  div.style.borderColor='#EA4335'; div.style.borderWidth='1.5px';
+  div.innerHTML=
+    '<div style="display:flex;gap:10px;align-items:flex-start">'+
+    '<div style="font-size:20px">⚠️</div>'+
+    '<div style="flex:1">'+
+    '<div style="font-weight:700;font-size:13px;margin-bottom:4px;color:#EA4335">Falha ao sincronizar</div>'+
+    '<div style="font-size:12px;color:var(--text-2);margin-bottom:10px">Suas últimas alterações podem não ter sido salvas no Google Drive. Exporte um backup agora por segurança.</div>'+
+    '<div style="display:flex;gap:8px">'+
+    '<button class="btn bp bsm" onclick="exportarBackupArquivo()">💾 Exportar backup</button>'+
+    '<button class="btn bg bsm" onclick="tentarSincronizarNovamente()">🔄 Tentar de novo</button>'+
+    '</div></div></div>';
+  document.body.appendChild(div);
+}
+function fecharErroSync(){ var el=document.getElementById('sync-toast'); if(el) el.remove(); }
+async function tentarSincronizarNovamente(){ fecharErroSync(); setSyncStatus('syncing'); await saveToDrive(); }
 
 function onDbReady(){
   DB_READY=true;
@@ -829,19 +875,70 @@ function doFile(f){
 // ── Catálogo de produtos + correspondência por similaridade ───────────
 // ── Dicionário de abreviações comuns (SEFAZ) + sugestão de nome legível ──
 var ABREV_MAP = {
+  // Massas e farinhas
   'MACARR':'Macarrão','MACAR':'Macarrão','ESP':'Espaguete','INST':'Instantâneo',
+  'FARINH':'Farinha','FAR':'Farinha','FUBA':'Fubá','AMID':'Amido','FERM':'Fermento',
+  'PENE':'Penne','PARAF':'Parafuso','TALHAR':'Talharim','LASANH':'Lasanha',
+  // Grãos e cereais
+  'FEIJ':'Feijão','ARR':'Arroz','AVEIA':'Aveia','GRAN':'Granola','CEREAL':'Cereal',
+  'LENT':'Lentilha','ERVILH':'Ervilha','GRAO':'Grão','MILH':'Milho','QUINO':'Quinoa',
+  // Açúcar, café, achocolatados
+  'AÇUC':'Açúcar','ACUC':'Açúcar','CAFE':'Café','ACHOC':'Achocolatado','CHOC':'Chocolate',
+  'ADOC':'Adoçante','MEL':'Mel','CHA':'Chá','CAPUCC':'Cappuccino',
+  // Óleos e condimentos
+  'OL':'Óleo','AZEIT':'Azeite','VINAGR':'Vinagre','TEMP':'Tempero','MOLH':'Molho',
+  'KETCH':'Ketchup','MAION':'Maionese','MOST':'Mostarda','SHOYU':'Shoyu','CATCH':'Ketchup',
+  'CALDO':'Caldo','TEMPER':'Tempero','PIMENT':'Pimenta',
+  // Laticínios
+  'LEIT':'Leite','IOGUR':'Iogurte','IOG':'Iogurte','REQ':'Requeijão','CREMO':'Cremoso',
+  'MARG':'Margarina','MANT':'Manteiga','QJ':'Queijo','QUEIJ':'Queijo','CREME':'Creme',
+  'MUSSAREL':'Mussarela','PARMES':'Parmesão','RICOT':'Ricota','NATA':'Nata',
+  // Carnes e frios
+  'PRES':'Presunto','MORT':'Mortadela','LING':'Linguiça','SALSI':'Salsicha',
+  'FRANG':'Frango','CARN':'Carne','BOV':'Bovina','SUIN':'Suína','PEIT':'Peito',
+  'COXA':'Coxa','FILE':'Filé','BACON':'Bacon','PEIX':'Peixe','CAMAR':'Camarão',
+  'ATUM':'Atum','SARDINH':'Sardinha','HAMB':'Hambúrguer','ALMOND':'Almôndega',
+  // Padaria e biscoitos
+  'PAO':'Pão','PÃO':'Pão','BISC':'Biscoito','BISCO':'Biscoito','BOLACH':'Bolacha',
+  'TORRAD':'Torrada','BOLO':'Bolo','ROSC':'Rosca','PANET':'Panetone','CROISS':'Croissant',
+  // Doces e sobremesas
+  'SORV':'Sorvete','GELAT':'Gelatina','PUDIM':'Pudim','DOCE':'Doce','BOMBOM':'Bombom',
+  'BALA':'Bala','CHICL':'Chiclete','PIRUL':'Pirulito','WAFER':'Wafer',
+  // Bebidas
+  'REFRIG':'Refrigerante','BEB':'Bebida','SUC':'Suco','AGUA':'Água','CERV':'Cerveja',
+  'VINH':'Vinho','ENERG':'Energético','ISOTO':'Isotônico','REFRESC':'Refresco',
+  // Snacks
+  'SALG':'Salgadinho','PIPOC':'Pipoca','AMEND':'Amendoim','CASTANH':'Castanha',
+  'BATAT':'Batata','CHIPS':'Chips','TORRESM':'Torresmo',
+  // Congelados e conservas
+  'CONG':'Congelado','ENLAT':'Enlatado','CONSERV':'Conserva','MILHO':'Milho',
+  'ERVILHA':'Ervilha','SEIT':'Seleta','PALMIT':'Palmito',
+  // Frutas e legumes
+  'FRUT':'Fruta','LEGUM':'Legume','VERD':'Verdura','TOMAT':'Tomate','CEBOL':'Cebola',
+  'ALFACE':'Alface','BROC':'Brócolis','CENOUR':'Cenoura',
+  // Limpeza
   'DETERG':'Detergente','DETER':'Detergente','AMAC':'Amaciante','DESINF':'Desinfetante',
-  'SAB':'Sabão','SABON':'Sabonete','SHAMP':'Shampoo','COND':'Condicionador',
-  'DESOD':'Desodorante','PAP':'Papel','HIG':'Higiênico','ACHOC':'Achocolatado',
-  'CHOC':'Chocolate','BISC':'Biscoito','BISCO':'Biscoito','REFRIG':'Refrigerante',
-  'REQ':'Requeijão','CREMO':'Cremoso','FEIJ':'Feijão','ARR':'Arroz','IOG':'Iogurte',
-  'MARG':'Margarina','MANT':'Manteiga','QJ':'Queijo','QUEIJ':'Queijo','PRES':'Presunto',
-  'MORT':'Mortadela','LING':'Linguiça','SALSI':'Salsicha','TEMP':'Tempero',
-  'FARINH':'Farinha','FAR':'Farinha','AÇUC':'Açúcar','ACUC':'Açúcar','CAFE':'Café',
-  'BEB':'Bebida','SUC':'Suco','AGUA':'Água','CERV':'Cerveja','LEIT':'Leite',
-  'IOGUR':'Iogurte','PAO':'Pão','PÃO':'Pão','TOALH':'Toalha','GUARD':'Guardanapo',
-  'ALG':'Algodão','FRALD':'Fralda','SUPLEM':'Suplemento','VIT':'Vitamina',
-  'MED':'Medicamento','ANALG':'Analgésico','POM':'Pomada','CX':'','PCT':'','UN':'','UND':'','UNID':''
+  'SAB':'Sabão','ALVEJ':'Alvejante','MULTIUS':'Multiuso','LIMP':'Limpador',
+  'ESPONJ':'Esponja','VASSOUR':'Vassoura','RODO':'Rodo','PANO':'Pano','INSET':'Inseticida',
+  'AGUARR':'Água Sanitária','LUSTR':'Lustra Móveis','SACO':'Saco de Lixo',
+  // Higiene pessoal
+  'SABON':'Sabonete','SHAMP':'Shampoo','COND':'Condicionador','DESOD':'Desodorante',
+  'PAP':'Papel','HIG':'Higiênico','HIDRAT':'Hidratante',
+  'ESCOV':'Escova','PASTA':'Pasta de Dente','FIO':'Fio Dental','ABSORV':'Absorvente',
+  'LAMIN':'Lâmina de Barbear','COTON':'Cotonete','ALG':'Algodão','PROTET':'Protetor Solar',
+  // Bebê
+  'FRALD':'Fralda','LENC':'Lenço Umedecido','TALC':'Talco',
+  // Farmácia
+  'SUPLEM':'Suplemento','VIT':'Vitamina','MED':'Medicamento','ANALG':'Analgésico',
+  'POM':'Pomada','CURAT':'Curativo','ALCOOL':'Álcool','SORO':'Soro',
+  // Pets
+  'RACAO':'Ração','PETISC':'Petisco','AREIA':'Areia Sanitária',
+  // Papelaria e utensílios
+  'TOALH':'Toalha','GUARD':'Guardanapo','CADERN':'Caderno','CANET':'Caneta',
+  'FILME':'Filme Plástico','COPO':'Copo Descartável',
+  'PRATO':'Prato Descartável','TALHER':'Talher Descartável',
+  // Unidades/quantidade (removidas do nome)
+  'CX':'','PCT':'','UN':'','UND':'','UNID':'','EMB':''
 };
 function sugerirNomeLimpo(raw){
   var toks=String(raw||'').trim().split(/\s+/);
@@ -931,9 +1028,24 @@ function produtoCellHtml(it,i,ctx){
   html+='</div>';
   return html;
 }
+function scrollParaProximoPendente(ctx, indiceAtual){
+  var itens=itensArrayFor(ctx);
+  var proximo=-1;
+  for(var k=indiceAtual+1;k<itens.length;k++){ if(!itens[k].confirmado){ proximo=k; break; } }
+  if(proximo===-1){
+    for(var k2=0;k2<itens.length;k2++){ if(!itens[k2].confirmado){ proximo=k2; break; } }
+  }
+  if(proximo>=0){
+    setTimeout(function(){
+      var el=document.getElementById('prod-row-'+ctx+'-'+proximo);
+      if(el) el.scrollIntoView({behavior:'smooth', block:'center'});
+    }, 30);
+  }
+}
 function confirmarProduto(ctx,i){
   itensArrayFor(ctx)[i].confirmado=true;
   if(ctx==='nf') showRevisao(_notaAtual); else renderBkpRevisao();
+  scrollParaProximoPendente(ctx,i);
 }
 function confirmarSugestoesRestantes(ctx){
   itensArrayFor(ctx).forEach(function(it){ if(!it.confirmado && it.descricaoSugerida) it.confirmado=true; });
@@ -967,18 +1079,22 @@ function renderListaTroca(lista){
 }
 function escolherProdutoIdx(idx){
   var p=window._tpCur[idx]; if(!p) return;
-  var it=itensArrayFor(window._tpCtx)[window._tpI];
+  var ctx=window._tpCtx, i=window._tpI;
+  var it=itensArrayFor(ctx)[i];
   it.descricao=p.nome; it.confirmado=true;
   closeMo();
-  if(window._tpCtx==='nf') showRevisao(_notaAtual); else renderBkpRevisao();
+  if(ctx==='nf') showRevisao(_notaAtual); else renderBkpRevisao();
+  scrollParaProximoPendente(ctx,i);
 }
 function usarNovoProduto(){
   var novo=v('tp-novo').trim();
   if(!novo){alert('Digite um nome');return;}
-  var it=itensArrayFor(window._tpCtx)[window._tpI];
+  var ctx=window._tpCtx, i=window._tpI;
+  var it=itensArrayFor(ctx)[i];
   it.descricao=novo; it.confirmado=true;
   closeMo();
-  if(window._tpCtx==='nf') showRevisao(_notaAtual); else renderBkpRevisao();
+  if(ctx==='nf') showRevisao(_notaAtual); else renderBkpRevisao();
+  scrollParaProximoPendente(ctx,i);
 }
 
 function parseNF(html){
@@ -1078,7 +1194,7 @@ function showRevisao(d){
   var rows=d.itens.map(function(it,i){
     var catSel=CATS.map(function(c){return '<option value="'+c+'"'+(c===it.categoria?' selected':'')+'>'+c+'</option>';}).join('');
     var locSel=LOCAIS.map(function(l){return '<option'+(l===it.local?' selected':'')+'>'+l+'</option>';}).join('');
-    return '<tr>'+
+    return '<tr id="prod-row-nf-'+i+'">'+
       '<td style="color:var(--text-2)">'+(i+1)+'</td>'+
       '<td>'+produtoCellHtml(it,i,'nf')+'</td>'+
       '<td><select style="width:100%;border:1px solid var(--border-c);border-radius:4px;padding:3px;font-size:11px" onchange="_notaAtual.itens['+i+'].marca=this.value"><option value="'+esc(it.marca)+'">'+esc(it.marca||'— sem marca —')+'</option>'+MARCAS.filter(function(m){return m!==it.marca;}).map(function(m){return '<option>'+m+'</option>';}).join('')+'</select></td>'+
@@ -1130,7 +1246,7 @@ async function confirmarNota(){
       await sb.from('itens').insert(itensIns);
       await autoEstab(d);
       await syncProdutosFromItens(d.itens);
-      okImport();
+      okImport(d);
       return;
     }
     var {data:novaNota,error:eIns} = await sb.from('notas_fiscais').insert({
@@ -1146,7 +1262,7 @@ async function confirmarNota(){
     await sb.from('itens').insert(itensIns);
     await autoEstab(d);
     await syncProdutosFromItens(d.itens);
-    okImport();
+    okImport(d);
   }catch(e){ g('imp-st').innerHTML='<div class="alert ae">Erro: '+esc(e.message||String(e))+'</div>'; }
 }
 async function autoEstab(d){
@@ -1159,9 +1275,88 @@ async function autoEstab(d){
     await sb.from('estabelecimentos').update({razao_social:d.estabelecimento}).eq('id', exist.id);
   }
 }
-function okImport(){
+function diasDesde(dataStr){
+  var dt=parseDateBR(dataStr); if(!dt) return 999;
+  var hoje=new Date(); hoje.setHours(0,0,0,0); dt.setHours(0,0,0,0);
+  return Math.round((hoje-dt)/86400000);
+}
+function nowISODate(){
+  var d=new Date();
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+var PERECIVEL_SEM_VALIDADE=['Frutas','Legumes e Vegetais'];
+function okImport(d){
   _notaAtual=null;
-  setPage('<div style="max-width:480px;text-align:center;padding:40px"><div style="font-size:56px;margin-bottom:14px">✅</div><h3>Nota importada!</h3><p style="color:#5F6368;margin:12px 0">Dados disponíveis em todos os módulos.</p><div style="display:flex;gap:10px;justify-content:center;margin-top:20px"><button class="btn bg" onclick="go(\'importar\')">📥 Nova importação</button><button class="btn bp" onclick="go(\'dashboard\')">📊 Dashboard</button></div></div>');
+  var dias = d ? diasDesde(d.dataEmissao) : 999;
+  if(d && dias>=0 && dias<=3){
+    mostrarControleValidade(d);
+    return;
+  }
+  setPage('<div style="max-width:480px;text-align:center;padding:40px"><div style="font-size:56px;margin-bottom:14px">✅</div><h3>Nota importada!</h3><p style="color:var(--text-2);margin:12px 0">Dados disponíveis em todos os módulos.</p><div style="display:flex;gap:10px;justify-content:center;margin-top:20px"><button class="btn bg" onclick="go(\'importar\')">📥 Nova importação</button><button class="btn bp" onclick="go(\'dashboard\')">📊 Dashboard</button></div></div>');
+}
+function mostrarControleValidade(d){
+  d.itens.forEach(function(it){
+    if(it._acabou===undefined) it._acabou=false;
+    if(it._validade===undefined) it._validade='';
+    if(it._disponivel===undefined) it._disponivel=true;
+  });
+  window._validadeNota=d;
+  var rows=d.itens.map(function(it,i){
+    var perecivel=PERECIVEL_SEM_VALIDADE.indexOf(it.categoria)!==-1;
+    var campo;
+    if(perecivel){
+      campo='<div style="display:flex;gap:6px;flex-wrap:wrap">'+
+        '<button class="btn '+(it._disponivel?'bs':'bg')+' bsm" onclick="setDisponivelItem('+i+',true)">Disponível</button>'+
+        '<button class="btn '+(!it._disponivel?'bd':'bg')+' bsm" onclick="setDisponivelItem('+i+',false)">Já acabou</button>'+
+        '</div>';
+    } else {
+      campo='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
+        '<input type="date" value="'+(it._validade||'')+'" style="padding:5px;border:1px solid var(--border-c);border-radius:5px;font-size:12px;background:var(--bg-card);color:var(--text-1)" onchange="setValidadeItem('+i+',this.value)" '+(it._acabou?'disabled':'')+'>'+
+        '<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2);cursor:pointer"><input type="checkbox" '+(it._acabou?'checked':'')+' onchange="setAcabouItem('+i+',this.checked)"> Já acabou</label>'+
+        '</div>';
+    }
+    return '<tr><td style="color:var(--text-2)">'+(i+1)+'</td><td style="font-weight:600;font-size:12px">'+esc(it.descricao)+'</td><td>'+catPill(it.categoria)+'</td><td>'+campo+'</td></tr>';
+  }).join('');
+  setPage(
+    '<div class="card">'+
+    '<div class="card-hd" style="flex-direction:column;align-items:flex-start;gap:2px">'+
+    '<div>🗓️ Controle de validade</div>'+
+    '<div style="font-weight:400;color:var(--text-2);font-size:11px">Compra recente — informe a validade de cada item ou marque o que já acabou. Frutas, legumes e vegetais usam apenas disponível/acabou.</div>'+
+    '</div>'+
+    '<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Produto</th><th>Categoria</th><th>Validade / Disponibilidade</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<div style="padding:14px 16px;display:flex;gap:8px;justify-content:flex-end;border-top:1px solid var(--border-c)">'+
+    '<button class="btn bg" onclick="pularControleValidade()">Pular esta etapa</button>'+
+    '<button class="btn bs" onclick="salvarControleValidade()">💾 Salvar no Estoque</button>'+
+    '</div></div>'
+  );
+}
+function setDisponivelItem(i,val){ window._validadeNota.itens[i]._disponivel=val; mostrarControleValidade(window._validadeNota); }
+function setAcabouItem(i,val){ window._validadeNota.itens[i]._acabou=val; mostrarControleValidade(window._validadeNota); }
+function setValidadeItem(i,val){ window._validadeNota.itens[i]._validade=val; }
+function pularControleValidade(){
+  window._validadeNota=null;
+  setPage('<div style="max-width:480px;text-align:center;padding:40px"><div style="font-size:56px;margin-bottom:14px">✅</div><h3>Nota importada!</h3><p style="color:var(--text-2);margin:12px 0">Dados disponíveis em todos os módulos.</p><div style="display:flex;gap:10px;justify-content:center;margin-top:20px"><button class="btn bg" onclick="go(\'importar\')">📥 Nova importação</button><button class="btn bp" onclick="go(\'dashboard\')">📊 Dashboard</button></div></div>');
+}
+async function salvarControleValidade(){
+  var d=window._validadeNota;
+  for(var i=0;i<d.itens.length;i++){
+    var it=d.itens[i];
+    var perecivel=PERECIVEL_SEM_VALIDADE.indexOf(it.categoria)!==-1;
+    var status=perecivel?(it._disponivel?'disponivel':'acabou'):(it._acabou?'acabou':'disponivel');
+    var validade=perecivel?'':(it._validade||'');
+    var exist=(DB.estoque||[]).find(function(e){return e.status==='disponivel'&&String(e.descricao||'').toLowerCase()===String(it.descricao||'').toLowerCase();});
+    if(exist && status==='disponivel'){
+      await sb.from('estoque').update({quantidade:(Number(exist.quantidade)||0)+(Number(it.quantidade)||1), validade:validade||exist.validade, revisado:1}).eq('id',exist.id);
+    } else {
+      await sb.from('estoque').insert({
+        descricao:it.descricao, marca:it.marca||'', categoria:it.categoria||'', local:gLocal(it.categoria),
+        quantidade:it.quantidade||1, unidade:it.unidade||'un', validade:validade||null,
+        nota_chave:d.chave||'', data_entrada:nowISODate(), status:status, revisado:1
+      });
+    }
+  }
+  window._validadeNota=null;
+  setPage('<div style="max-width:480px;text-align:center;padding:40px"><div style="font-size:56px;margin-bottom:14px">✅</div><h3>Estoque atualizado!</h3><p style="color:var(--text-2);margin:12px 0">A validade e disponibilidade dos itens foram registradas.</p><div style="display:flex;gap:10px;justify-content:center;margin-top:20px"><button class="btn bg" onclick="go(\'estoque\')">📦 Ver Estoque</button><button class="btn bp" onclick="go(\'dashboard\')">📊 Dashboard</button></div></div>');
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1380,11 +1575,27 @@ async function pgRes(){
       forma:n.forma_pagamento};}).sort(function(a,b){return String(a.data||'')>String(b.data||'')?1:-1;});
 
     var mMap={};
-    notas.forEach(function(n){ var m=mesStr(n.data_emissao); if(m==='N/A')return; if(!mMap[m])mMap[m]={mes:m,total:0,qtd:0}; mMap[m].total+=Number(n.valor_total)||0; mMap[m].qtd++; });
+    notas.forEach(function(n){
+      var m=mesStr(n.data_emissao); if(m==='N/A')return;
+      if(!mMap[m])mMap[m]={mes:m,total:0,qtd:0,desconto:0,tribSefaz:0,tribImpresso:0};
+      mMap[m].total+=Number(n.valor_total)||0; mMap[m].qtd++;
+      mMap[m].desconto+=Number(n.desconto_total)||0;
+      mMap[m].tribSefaz+=Number(n.tributos_sefaz)||0;
+      mMap[m].tribImpresso+=Number(n.tributos_impressos)||0;
+    });
     var aMap={};
     notas.forEach(function(n){ var a=anoStr(n.data_emissao); if(!aMap[a])aMap[a]={ano:a,total:0,qtd:0,desconto:0}; aMap[a].total+=Number(n.valor_total)||0; aMap[a].qtd++; aMap[a].desconto+=Number(n.desconto_total)||0; });
     var pMap={};
     notas.forEach(function(n){ var c=normPagto(n.forma_pagamento); if(!pMap[c])pMap[c]={forma:c,qtd:0,total:0}; pMap[c].qtd++; pMap[c].total+=Number(n.valor_total)||0; });
+
+    var mesesOrd=Object.keys(mMap).sort();
+    var mAtual = mesesOrd.length? mMap[mesesOrd[mesesOrd.length-1]] : null;
+    var mAnt   = mesesOrd.length>1? mMap[mesesOrd[mesesOrd.length-2]] : null;
+    var pctChange=function(atual,ant){ return ant?((atual-ant)/ant*100):null; };
+    var trendGasto  = (mAtual&&mAnt)? pctChange(mAtual.total,mAnt.total) : null;
+    var trendDesc   = (mAtual&&mAnt)? pctChange(mAtual.desconto,mAnt.desconto) : null;
+    var trendTribS  = (mAtual&&mAnt)? pctChange(mAtual.tribSefaz,mAnt.tribSefaz) : null;
+    var trendTribI  = (mAtual&&mAnt)? pctChange(mAtual.tribImpresso,mAnt.tribImpresso) : null;
 
     _res={totais:totais,tribSefaz:tribSefaz,tribImpresso:tribImpresso,porNota:porNota,
       porMes:Object.values(mMap).sort(function(a,b){return a.mes>b.mes?1:-1;}).slice(-24),
@@ -1393,10 +1604,10 @@ async function pgRes(){
 
     setPage(
       '<div class="kpis">'+
-      '<div class="kpi"><div class="l">Total Gasto</div><div class="v">'+brl(totais.gasto)+'</div></div>'+
-      '<div class="kpi"><div class="l">Descontos</div><div class="v" style="color:#34A853">'+brl(totais.desconto)+'</div></div>'+
-      '<div class="kpi"><div class="l">Tributos SEFAZ</div><div class="v" style="color:#EA4335">'+brl(tribSefaz)+'</div></div>'+
-      '<div class="kpi"><div class="l">Tributos Impressos</div><div class="v" style="color:#E65100">'+brl(tribImpresso)+'</div>'+(Math.abs(tribImpresso-tribSefaz)>0.01?'<div class="s" style="color:#EA4335">Diferença: '+brl(tribImpresso-tribSefaz)+'</div>':'')+'</div>'+
+      '<div class="kpi"><div class="kpi-top"><div class="kpi-ic ic-b">'+ICONS.wallet+'</div><div class="l2">Total Gasto</div></div><div class="v2">'+brl(totais.gasto)+'</div>'+trendHtml(trendGasto,false)+'</div>'+
+      '<div class="kpi"><div class="kpi-top"><div class="kpi-ic ic-g">'+ICONS.percent+'</div><div class="l2">Descontos</div></div><div class="v2" style="color:#34A853">'+brl(totais.desconto)+'</div>'+trendHtml(trendDesc,true)+'</div>'+
+      '<div class="kpi"><div class="kpi-top"><div class="kpi-ic ic-r">'+ICONS.filetxt+'</div><div class="l2">Tributos SEFAZ</div></div><div class="v2" style="color:#EA4335">'+brl(tribSefaz)+'</div>'+trendHtml(trendTribS,false)+'</div>'+
+      '<div class="kpi"><div class="kpi-top"><div class="kpi-ic ic-r">'+ICONS.receipt+'</div><div class="l2">Tributos Impressos</div></div><div class="v2" style="color:#E65100">'+brl(tribImpresso)+'</div>'+(Math.abs(tribImpresso-tribSefaz)>0.01?'<div class="s" style="color:#EA4335">Diferença: '+brl(tribImpresso-tribSefaz)+'</div>':trendHtml(trendTribI,false))+'</div>'+
       '</div>'+
       '<div class="stabs">'+
       '<button class="stab on" onclick="stab(\'notas\',this)">Por Nota</button>'+
@@ -1413,12 +1624,12 @@ function stab(tab,btn){
   if(btn)btn.classList.add('on');
   var d=_res; if(!d)return;
   if(tab==='notas'){
-    g('st-body').innerHTML='<div class="card"><table><thead><tr><th>Data</th><th>Estabelecimento</th><th>Valor</th><th>Desconto</th><th>Trib.SEFAZ</th><th>Trib.Impresso</th><th>Pagamento</th></tr></thead><tbody>'+
-      (d.porNota||[]).map(function(n){return '<tr><td>'+fmt(n.data)+'</td><td>'+esc(String(n.estab||'').substring(0,26))+'</td><td style="font-weight:600">'+brl(n.valor)+'</td><td style="color:#34A853">'+brl(n.desconto)+'</td><td style="color:#EA4335">'+brl(n.tribSefaz)+'</td><td style="color:'+(Math.abs((n.tribImpresso||0)-(n.tribSefaz||0))>0.01?'#E65100':'#34A853')+';font-weight:600">'+brl(n.tribImpresso)+'</td><td><span class="tag tbl">'+esc(n.forma||'—')+'</span></td></tr>';}).join('')+
+    g('st-body').innerHTML='<div class="card"><div class="card-hd">Gastos por nota</div><table><thead><tr><th>Data</th><th>Estabelecimento</th><th>Valor</th><th>Desconto</th><th>Trib.SEFAZ</th><th>Trib.Impresso</th><th>Pagamento</th></tr></thead><tbody>'+
+      (d.porNota||[]).map(function(n){return '<tr><td style="color:var(--text-2)">'+fmt(n.data)+'</td><td>'+esc(String(n.estab||'').substring(0,26))+'</td><td style="font-weight:600">'+brl(n.valor)+'</td><td style="color:#34A853">'+brl(n.desconto)+'</td><td style="color:#EA4335">'+brl(n.tribSefaz)+'</td><td style="color:'+(Math.abs((n.tribImpresso||0)-(n.tribSefaz||0))>0.01?'#E65100':'#34A853')+';font-weight:600">'+brl(n.tribImpresso)+'</td><td><span class="tag tbl">'+esc(n.forma||'—')+'</span></td></tr>';}).join('')+
       '</tbody></table></div>';
   } else if(tab==='mes'){
     g('st-body').innerHTML='<div class="g2"><div class="ch ch-h"><h4>Gastos mensais</h4><canvas id="ch-m"></canvas></div>'+
-      '<div class="card"><table><thead><tr><th>Mês</th><th>Total</th><th>Notas</th><th>Ticket</th></tr></thead><tbody>'+
+      '<div class="card"><div class="card-hd">Detalhe por mês</div><table><thead><tr><th>Mês</th><th>Total</th><th>Notas</th><th>Ticket</th></tr></thead><tbody>'+
       (d.porMes||[]).map(function(m){return '<tr><td style="font-weight:600">'+m.mes+'</td><td>'+brl(m.total)+'</td><td style="text-align:center">'+m.qtd+'</td><td>'+brl(m.qtd?m.total/m.qtd:0)+'</td></tr>';}).join('')+
       '</tbody></table></div></div>';
     setTimeout(function(){
@@ -1426,13 +1637,13 @@ function stab(tab,btn){
       try{ CHARTS.m=criarGraficoComFonte(el,{type:'line',data:{labels:(d.porMes||[]).map(function(m){return m.mes;}),datasets:[{data:(d.porMes||[]).map(function(m){return m.total;}),borderColor:'#1A73E8',backgroundColor:'rgba(26,115,232,.1)',tension:.35,fill:true}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.y);}}}},scales:{y:{ticks:{callback:function(v){return brl(v);}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
     },60);
   } else if(tab==='ano'){
-    g('st-body').innerHTML='<div class="card"><table><thead><tr><th>Ano</th><th>Total</th><th>Notas</th><th>Descontos</th><th>Ticket</th></tr></thead><tbody>'+
+    g('st-body').innerHTML='<div class="card"><div class="card-hd">Detalhe por ano</div><table><thead><tr><th>Ano</th><th>Total</th><th>Notas</th><th>Descontos</th><th>Ticket</th></tr></thead><tbody>'+
       (d.porAno||[]).map(function(a){return '<tr><td style="font-weight:700;font-size:15px">'+a.ano+'</td><td style="font-weight:600">'+brl(a.total)+'</td><td style="text-align:center">'+a.qtd+'</td><td style="color:#34A853">'+brl(a.desconto)+'</td><td>'+brl(a.qtd?a.total/a.qtd:0)+'</td></tr>';}).join('')+
       '</tbody></table></div>';
   } else {
     var tot=(d.pagamentos||[]).reduce(function(s,p){return s+p.qtd;},0);
     g('st-body').innerHTML='<div class="g2"><div class="ch ch-h"><h4>Formas de pagamento</h4><canvas id="ch-p"></canvas></div>'+
-      '<div class="card"><table><thead><tr><th>Forma</th><th>Notas</th><th>Total</th><th>%</th></tr></thead><tbody>'+
+      '<div class="card"><div class="card-hd">Detalhe por forma de pagamento</div><table><thead><tr><th>Forma</th><th>Notas</th><th>Total</th><th>%</th></tr></thead><tbody>'+
       (d.pagamentos||[]).map(function(p){return '<tr><td><span class="tag tbl">'+esc(p.forma)+'</span></td><td style="text-align:center">'+p.qtd+'</td><td style="font-weight:600">'+brl(p.total)+'</td><td style="color:#1A73E8;font-weight:600">'+(tot?((p.qtd/tot)*100).toFixed(1):0)+'%</td></tr>';}).join('')+
       '</tbody></table></div></div>';
     setTimeout(function(){
@@ -1814,7 +2025,7 @@ function renderBkpRevisao(){
   (_bkpRevisao.raw.notas_fiscais||[]).forEach(function(n){ notaMap[n.id]={estab:n.estabelecimento, data:n.data_emissao}; });
   var rows=itens.map(function(it,i){
     var ctxInfo=notaMap[it.nota_id]||{};
-    return '<tr>'+
+    return '<tr id="prod-row-bkp-'+i+'">'+
       '<td style="color:var(--text-2)">'+(i+1)+'</td>'+
       '<td>'+produtoCellHtml(it,i,'bkp')+'</td>'+
       '<td style="font-size:11px;color:var(--text-2)">'+esc(ctxInfo.estab||'—')+'</td>'+
