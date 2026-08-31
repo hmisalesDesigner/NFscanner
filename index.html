@@ -219,6 +219,12 @@ var LS_FILEID_KEY = 'nfscanner_drive_file_id';
 
 var DB = {notas_fiscais:[],itens:[],estabelecimentos:[],estoque:[],devolucoes:[],marcas:[],lista_compras:[],configuracoes:[],_seq:{}};
 var CORES=['#1A73E8','#34A853','#FBBC04','#EA4335','#9C27B0','#FF6F00'];
+document.addEventListener('DOMContentLoaded', function(){
+  if(typeof Chart !== 'undefined'){
+    Chart.defaults.font.family = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    Chart.defaults.font.size = 14;
+  }
+});
 var DB_ACCESS_TOKEN = null;
 var DB_FILE_ID = localStorage.getItem(LS_FILEID_KEY) || null;
 var DB_TOKEN_CLIENT = null;
@@ -545,13 +551,18 @@ function criarGraficoComFonte(canvasEl, cfg){
     if(cfg.options && cfg.options.scales){
       Object.keys(cfg.options.scales).forEach(function(k){
         var ax = cfg.options.scales[k];
-        base.scales[k] = (ax.ticks && ax.ticks.font && ax.ticks.font.size) || 11;
+        base.scales[k] = (ax.ticks && ax.ticks.font && ax.ticks.font.size) || 14;
       });
     }
     if(cfg.options && cfg.options.plugins && cfg.options.plugins.legend && cfg.options.plugins.legend.labels && cfg.options.plugins.legend.labels.font){
-      base.legend = cfg.options.plugins.legend.labels.font.size || 11;
+      base.legend = cfg.options.plugins.legend.labels.font.size || 14;
     }
   }catch(e){}
+
+  // Passa devicePixelRatio pelas options do Chart.js — forma correta e compatível com v4
+  if(!cfg.options) cfg.options = {};
+  cfg.options.devicePixelRatio = window.devicePixelRatio || 1;
+
   canvasEl.__chartConfig = cfg;
   canvasEl.__baseFonts = base;
   return new Chart(canvasEl.getContext('2d'), cfg);
@@ -806,7 +817,7 @@ async function pgDash(){
     );
     if(meses.length){
       setTimeout(function(){
-        try{ CHARTS.g=criarGraficoComFonte(g('ch-g'),{type:'bar',data:{labels:meses.map(function(m){return m.mes;}),datasets:[{data:meses.map(function(m){return m.total;}),backgroundColor:'rgba(26,115,232,.75)',borderRadius:5}]},options:{responsive:true,maintainAspectRatio:false,layout:{padding:{left:8,right:14,top:8,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.y);}}}},scales:{y:{ticks:{font:{size:12.5},maxTicksLimit:6,callback:function(v){return brl(v);}}},x:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+        try{ CHARTS.g=criarGraficoComFonte(g('ch-g'),{type:'bar',data:{labels:meses.map(function(m){return m.mes;}),datasets:[{data:meses.map(function(m){return m.total;}),backgroundColor:'rgba(26,115,232,.75)',borderRadius:5}]},options:{responsive:true,maintainAspectRatio:false,layout:{padding:{left:8,right:14,top:8,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.y);}}}},scales:{y:{ticks:{font:{size:14},maxTicksLimit:6,callback:function(v){return brl(v);}}},x:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
       }, 80);
     }
   }catch(e){ err(e); }
@@ -1509,7 +1520,7 @@ async function pgAnal(){
             porLoja2[loja].soma+=Number(it.valor_unitario)||0; porLoja2[loja].qtd++;
           });
           var lojasArr2 = Object.entries(porLoja2).map(function(e){return{loja:e[0],preco:e[1].soma/e[1].qtd};}).sort(function(a,b){return a.preco-b.preco;});
-          try{ CHARTS.lojas = criarGraficoComFonte(elL,{type:'bar',data:{labels:lojasArr2.map(function(x){return x.loja;}),datasets:[{data:lojasArr2.map(function(x){return x.preco;}),backgroundColor:lojasArr2.map(function(x,i){return CORES[i%CORES.length];}),borderRadius:6,barPercentage:0.55,categoryPercentage:0.7}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:8,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:13},maxTicksLimit:6,callback:function(vv){return brl(vv);}}},y:{ticks:{font:{size:13.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+          try{ CHARTS.lojas = criarGraficoComFonte(elL,{type:'bar',data:{labels:lojasArr2.map(function(x){return x.loja;}),datasets:[{data:lojasArr2.map(function(x){return x.preco;}),backgroundColor:lojasArr2.map(function(x,i){return CORES[i%CORES.length];}),borderRadius:6,barPercentage:0.55,categoryPercentage:0.7}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:8,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:13},maxTicksLimit:6,callback:function(vv){return brl(vv);}}},y:{ticks:{font:{size:14}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
         }
       }, 80);
     }
@@ -1701,9 +1712,9 @@ async function pgComp(){
     );
     setTimeout(function(){
       var el=g('ch-co'); if(!el)return;
-      try{ CHARTS.co=criarGraficoComFonte(el,{type:'bar',data:{labels:meses,datasets:estabs.map(function(e,i){return{label:e.l,data:meses.map(function(m){return e.d[m]||0;}),backgroundColor:CORES[i]+'88',borderColor:CORES[i],borderWidth:1.5,borderRadius:4};})},options:{responsive:true,maintainAspectRatio:false,layout:{padding:{left:8,right:14,top:8,bottom:4}},plugins:{legend:{position:'bottom',labels:{font:{size:12},boxWidth:14,padding:16}},tooltip:{callbacks:{label:function(ctx){return ctx.dataset.label+': '+brl(ctx.parsed.y);}}}},scales:{y:{ticks:{font:{size:12.5},maxTicksLimit:6,callback:function(v){return brl(v);}}},x:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+      try{ CHARTS.co=criarGraficoComFonte(el,{type:'bar',data:{labels:meses,datasets:estabs.map(function(e,i){return{label:e.l,data:meses.map(function(m){return e.d[m]||0;}),backgroundColor:CORES[i]+'88',borderColor:CORES[i],borderWidth:1.5,borderRadius:4};})},options:{responsive:true,maintainAspectRatio:false,layout:{padding:{left:8,right:14,top:8,bottom:4}},plugins:{legend:{position:'bottom',labels:{font:{size:12},boxWidth:14,padding:16}},tooltip:{callbacks:{label:function(ctx){return ctx.dataset.label+': '+brl(ctx.parsed.y);}}}},scales:{y:{ticks:{font:{size:14},maxTicksLimit:6,callback:function(v){return brl(v);}}},x:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
       var el2=g('ch-pi'); if(!el2)return;
-      try{ CHARTS.pi=criarGraficoComFonte(el2,{type:'doughnut',data:{labels:estabs.map(function(e){return e.l;}),datasets:[{data:tots,backgroundColor:CORES,borderWidth:2,borderColor:'#fff'}]},options:{responsive:true,maintainAspectRatio:false,cutout:'45%',plugins:{legend:{position:'right',labels:{font:{size:13}}},tooltip:{callbacks:{label:function(ctx){return ctx.label+': '+brl(ctx.raw)+' ('+(totalAll?(ctx.raw/totalAll*100).toFixed(1):0)+'%)';}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+      try{ CHARTS.pi=criarGraficoComFonte(el2,{type:'doughnut',data:{labels:estabs.map(function(e){return e.l;}),datasets:[{data:tots,backgroundColor:CORES,borderWidth:2,borderColor:'#fff'}]},options:{responsive:true,maintainAspectRatio:false,cutout:'45%',plugins:{legend:{position:'right',labels:{font:{size:14}}},tooltip:{callbacks:{label:function(ctx){return ctx.label+': '+brl(ctx.raw)+' ('+(totalAll?(ctx.raw/totalAll*100).toFixed(1):0)+'%)';}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
     },80);
   }catch(e){ err(e); }
 }
@@ -1748,9 +1759,9 @@ async function pgSup(){
     );
     setTimeout(function(){
       var el=g('ch-st'); if(!el)return;
-      try{ CHARTS.st=criarGraficoComFonte(el,{type:'bar',data:{labels:data.map(function(e){return e.nome;}),datasets:[{data:data.map(function(e){return e.total;}),backgroundColor:CORES.map(function(c){return c+'99';}),borderColor:CORES,borderWidth:1.5,borderRadius:6,barPercentage:0.6}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:6,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:12},maxTicksLimit:5,callback:function(v){return brl(v);}}},y:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+      try{ CHARTS.st=criarGraficoComFonte(el,{type:'bar',data:{labels:data.map(function(e){return e.nome;}),datasets:[{data:data.map(function(e){return e.total;}),backgroundColor:CORES.map(function(c){return c+'99';}),borderColor:CORES,borderWidth:1.5,borderRadius:6,barPercentage:0.6}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:6,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:12},maxTicksLimit:5,callback:function(v){return brl(v);}}},y:{ticks:{font:{size:14}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
       var el2=g('ch-sk'); if(!el2)return;
-      try{ CHARTS.sk=criarGraficoComFonte(el2,{type:'bar',data:{labels:data.map(function(e){return e.nome;}),datasets:[{data:data.map(function(e){return e.ticket;}),backgroundColor:'rgba(52,168,83,.6)',borderColor:'#34A853',borderWidth:1.5,borderRadius:6,barPercentage:0.6}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:6,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:12},maxTicksLimit:5,callback:function(v){return brl(v);}}},y:{ticks:{font:{size:12.5}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
+      try{ CHARTS.sk=criarGraficoComFonte(el2,{type:'bar',data:{labels:data.map(function(e){return e.nome;}),datasets:[{data:data.map(function(e){return e.ticket;}),backgroundColor:'rgba(52,168,83,.6)',borderColor:'#34A853',borderWidth:1.5,borderRadius:6,barPercentage:0.6}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,layout:{padding:{right:16,top:6,bottom:4}},plugins:{legend:{display:false},tooltip:{callbacks:{label:function(ctx){return brl(ctx.parsed.x);}}}},scales:{x:{ticks:{font:{size:12},maxTicksLimit:5,callback:function(v){return brl(v);}}},y:{ticks:{font:{size:14}}}}}}); }catch(e){ console.warn('Gráfico falhou ao renderizar:', e); }
     },80);
   }catch(e){ err(e); }
 }
